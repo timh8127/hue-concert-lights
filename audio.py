@@ -78,6 +78,32 @@ class AudioCapture:
 
     def _capture_loop(self):
         """Background thread that continuously reads audio into the buffer."""
+        import time as _time
+
+        while self._running:
+            try:
+                self._capture_inner()
+            except RuntimeError as e:
+                # WASAPI device invalidated (0x88890007) — audio device
+                # switched (headphones, Bluetooth, display sleep, etc.)
+                print(f"\n[audio] Device lost ({e}), reconnecting...")
+                _time.sleep(1.0)
+                try:
+                    # Re-acquire loopback from current default speaker
+                    speaker = sc.default_speaker()
+                    self.loopback_mic = sc.get_microphone(
+                        speaker.id, include_loopback=True
+                    )
+                    print(f"[audio] Reconnected to: {speaker.name}")
+                except Exception as re_err:
+                    print(f"[audio] Reconnect failed: {re_err}, retrying...")
+                    _time.sleep(2.0)
+            except Exception as e:
+                print(f"\n[audio] Capture error: {e}, retrying...")
+                _time.sleep(0.5)
+
+    def _capture_inner(self):
+        """Run the recording loop. Raises RuntimeError on device loss."""
         with self.loopback_mic.recorder(
             samplerate=self.sample_rate,
             blocksize=self.fft_size,
