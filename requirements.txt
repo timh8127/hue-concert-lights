@@ -1,0 +1,6 @@
+soundcard
+sounddevice
+numpy
+requests
+pyyaml
+rich

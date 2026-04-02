@@ -1,0 +1,114 @@
+# Martin Garrix, Mesto & WILHELM - Breakaway
+# Duration: 165s (2:45)
+
+artist: "Martin Garrix, Mesto and WILHELM"
+title: "Breakaway"
+bpm: 128
+duration: 165
+
+sections:
+  - name: "intro"
+    start: 0
+    end: 15
+    palette: "cool"
+    smoothing: 0.7
+    min_brightness: 10
+    max_brightness: 150
+
+  - name: "buildup1"
+    start: 15
+    end: 30
+    palette: "rainbow"
+    smoothing: 0.4
+    max_brightness: 200
+
+  - name: "drop1"
+    start: 30
+    end: 60
+    palette: "neon"
+    smoothing: 0.2
+    min_brightness: 30
+    max_brightness: 254
+    band_weights:
+      bass: 1.5
+      low_mid: 1.2
+      mid: 1.0
+      high_mid: 1.0
+      treble: 0.8
+
+  - name: "breakdown"
+    start: 60
+    end: 82
+    palette: "cool"
+    smoothing: 0.6
+    min_brightness: 10
+    max_brightness: 180
+
+  - name: "buildup2"
+    start: 82
+    end: 97
+    palette: "warm"
+    smoothing: 0.3
+    max_brightness: 220
+
+  - name: "drop2"
+    start: 97
+    end: 135
+    palette: "neon"
+    smoothing: 0.15
+    min_brightness: 40
+    max_brightness: 254
+    band_weights:
+      bass: 1.8
+      low_mid: 1.3
+      mid: 1.0
+      high_mid: 1.2
+      treble: 1.0
+
+  - name: "outro"
+    start: 135
+    end: 165
+    palette: "cool"
+    smoothing: 0.7
+    min_brightness: 5
+    max_brightness: 120
+
+events:
+  # Drop 1 hit
+  - time: 30
+    type: flash
+    duration: 0.3
+    color: [65535, 65535, 65535]
+
+  # Drop 1 accents
+  - time: 45
+    type: pulse
+    duration: 0.5
+    color: [65535, 0, 40000]
+
+  # Breakdown fade to blue
+  - time: 60
+    type: fade
+    duration: 2.0
+    from_color: [65535, 65535, 0]
+    to_color: [0, 0, 65535]
+
+  # Drop 2 hit — big flash
+  - time: 97
+    type: flash
+    duration: 0.4
+    color: [65535, 65535, 65535]
+
+  # Drop 2 strobe accent
+  - time: 112
+    type: strobe
+    duration: 1.0
+    rate: 8
+    color: [65535, 0, 0]
+
+  # Outro fade out
+  - time: 155
+    type: fade
+    duration: 10
+    from_color: [0, 20000, 65535]
+    to_color: [0, 0, 0]
