@@ -184,13 +184,25 @@ class MidiInput:
         """Open MIDI device and start reading in background thread."""
         pygame.midi.init()
 
-        # Auto-detect if no device specified
+        # Auto-detect if no device specified (search while init is active)
         if self.device_id is None:
-            self.device_id = find_exquis()
-        if self.device_id is None:
-            self.device_id = find_first_midi_input()
+            count = pygame.midi.get_count()
+            # First pass: look for Exquis
+            for i in range(count):
+                interf, name, is_input, is_output, opened = pygame.midi.get_device_info(i)
+                if is_input and b"exquis" in name.lower():
+                    self.device_id = i
+                    break
+            # Second pass: any MIDI input
+            if self.device_id is None:
+                for i in range(count):
+                    interf, name, is_input, is_output, opened = pygame.midi.get_device_info(i)
+                    if is_input:
+                        self.device_id = i
+                        break
         if self.device_id is None:
             print("[midi] No MIDI input device found")
+            pygame.midi.quit()
             return False
 
         interf, name, is_input, is_output, opened = pygame.midi.get_device_info(
