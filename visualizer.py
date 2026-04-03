@@ -10,6 +10,7 @@ from song_map import SongMapLibrary
 from choreography import ChoreographyEngine, PALETTES
 from show_loader import ShowLibrary
 from show_engine import ShowEngine
+from live_performance import LivePerformance
 
 
 class HueVisualizer:
@@ -80,6 +81,13 @@ class HueVisualizer:
             self.library = SongMapLibrary()
             self.show_library = ShowLibrary()
 
+        # MIDI live performance (optional — requires midi controller)
+        self.midi_perf = None
+        midi_cfg = config.get("midi", {})
+        if midi_cfg.get("enabled"):
+            midi_cfg.setdefault("palette", self.palette_name)
+            self.midi_perf = LivePerformance(self.light_ids, midi_cfg)
+
     def _on_song_change(self, artist, title, duration):
         """Called when YTMD reports a new track."""
         print(f"\n\n>>> Now playing: {artist} - {title} ({duration}s)")
@@ -146,6 +154,14 @@ class HueVisualizer:
             self.detector.on_seek(self._on_seek)
             self.detector.start()
 
+        # Start MIDI if enabled
+        midi_active = False
+        if self.midi_perf:
+            midi_active = self.midi_perf.start()
+            if not midi_active:
+                print("MIDI: no device found, disabled")
+                self.midi_perf = None
+
         interval = 1.0 / self.update_rate
 
         print(f"\nVisualizer running at {self.update_rate} Hz")
@@ -155,6 +171,8 @@ class HueVisualizer:
             print("Song detection: ENABLED (YTMD)")
         else:
             print("Song detection: DISABLED (no YTMD token)")
+        if self.midi_perf:
+            print(f"MIDI: ENABLED ({self.midi_perf.mode} mode)")
         print("Press Ctrl+C to stop\n")
 
         try:
@@ -163,8 +181,13 @@ class HueVisualizer:
 
                 energies = self.capture.get_band_energies()
 
-                # Priority: show engine > v1 engine > FFT
-                if self.show_engine and self.detector:
+                # Priority: MIDI live > show engine > v1 engine > FFT
+                if self.midi_perf and self.midi_perf.mode == "live" and self.midi_perf.is_active:
+                    light_colors = self.midi_perf.get_colors_rgb()
+                elif self.midi_perf and self.midi_perf.mode == "hybrid":
+                    fft_colors = self._fft_colors(energies)
+                    light_colors = self.midi_perf.get_colors_rgb(fft_colors)
+                elif self.show_engine and self.detector:
                     elapsed = self.detector.get_progress()
                     light_colors = self.show_engine.update(elapsed)
                 elif self.engine and self.detector:
@@ -172,6 +195,17 @@ class HueVisualizer:
                     light_colors = self.engine.get_colors(elapsed, energies)
                 else:
                     light_colors = self._fft_colors(energies)
+
+                # In live MIDI mode, still allow show/map when MIDI is idle
+                if self.midi_perf and self.midi_perf.mode == "live" and not self.midi_perf.is_active:
+                    if self.show_engine and self.detector:
+                        elapsed = self.detector.get_progress()
+                        light_colors = self.show_engine.update(elapsed)
+                    elif self.engine and self.detector:
+                        elapsed = self.detector.get_progress()
+                        light_colors = self.engine.get_colors(elapsed, energies)
+                    else:
+                        light_colors = self._fft_colors(energies)
 
                 self.stream.send_colors(light_colors)
 
@@ -212,6 +246,11 @@ class HueVisualizer:
                         p = self.detector.get_progress()
                         line += f"  ▶ {int(p)//60}:{int(p)%60:02d} [FFT]"
 
+                if self.midi_perf and self.midi_perf.is_active:
+                    active_count = len(self.midi_perf.light_map.get_active_lights())
+                    mode_tag = self.midi_perf.mode.upper()
+                    line += f"  🎹 MIDI:{mode_tag} {active_count}L"
+
                 sys.stdout.write("\r" + line + "  ")
                 sys.stdout.flush()
 
@@ -227,6 +266,8 @@ class HueVisualizer:
             self.stream.disconnect()
             if self.detector:
                 self.detector.stop()
+            if self.midi_perf:
+                self.midi_perf.stop()
 
 
 def main():
@@ -241,12 +282,22 @@ def main():
                         help="Color palette to use")
     parser.add_argument("--offset", type=float, default=None,
                         help="Latency offset in seconds (e.g. -0.150)")
+    parser.add_argument("--midi", nargs="?", const="live", default=None,
+                        choices=["live", "hybrid", "off"],
+                        help="Enable MIDI controller (live, hybrid, or off)")
+    parser.add_argument("--list-midi", action="store_true",
+                        help="List available MIDI devices")
     parser.add_argument("--config", default="config.yaml",
                         help="Path to config file")
     args = parser.parse_args()
 
     if args.list_devices:
         list_audio_devices()
+        return
+
+    if args.list_midi:
+        from midi_input import list_midi_devices
+        list_midi_devices()
         return
 
     if args.setup:
@@ -264,6 +315,10 @@ def main():
 
     if args.offset is not None:
         config.setdefault("show", {})["latency_offset"] = args.offset
+
+    if args.midi:
+        config.setdefault("midi", {})["enabled"] = True
+        config["midi"]["mode"] = args.midi
 
     viz = HueVisualizer(config)
     viz.run()

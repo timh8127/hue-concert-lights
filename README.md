@@ -113,12 +113,68 @@ Play a song in YTMD and tap keyboard keys to place light cues at exact timestamp
 | `DEL` | Undo last cue |
 | `Q` | Save and quit |
 
+### MIDI Live Performance (Exquis Controller)
+
+Play your Hue lights like an instrument with an Exquis MIDI controller (or any MIDI input). The 61-key hex grid is split into 5 zones matching the room layout.
+
+```bash
+# Live mode — MIDI takes full control of lights
+.\venv\Scripts\python.exe visualizer.py --midi
+
+# Hybrid mode — MIDI overrides active lights, FFT fills the rest
+.\venv\Scripts\python.exe visualizer.py --midi hybrid
+
+# List MIDI devices
+.\venv\Scripts\python.exe visualizer.py --list-midi
+
+# Debug — print all raw MIDI messages
+.\venv\Scripts\python.exe midi_input.py
+```
+
+**MIDI expression mapping:**
+
+| Input | Controls |
+|-------|----------|
+| Note position in zone | Hue (color) — low notes = warm, high = cool |
+| Velocity | Brightness — soft = dim, hard = full |
+| Aftertouch (pressure) | Saturation — light press = white, deep = vivid |
+| Pitch bend | Hue shift — slide through colors |
+| Release velocity | Fade-out speed — soft release = slow fade |
+
+**Exquis buttons:**
+
+| Button | Action |
+|--------|--------|
+| Blackout | All lights off, clears effects |
+| Strobe | Toggle strobe on/off (12Hz) |
+| Beat Pulse | Toggle BPM-synced brightness pulse |
+| Freeze | Hold current state (ignore new input) |
+| Rainbow | Snap each light to a different hue |
+
+**Zone layout (note ranges):**
+
+```
+ Zone 1      Zone 2      Zone 3      Zone 4      Zone 5
+C2-B2       C3-B3       C4-B4       C5-B5       C6-C7
+far left    left        center      right       far right
+```
+
+Notes in C1-B1 trigger all 5 lights simultaneously.
+
+Tap-to-cue also supports MIDI — add `--midi` to use Exquis buttons alongside keyboard:
+
+```bash
+.\venv\Scripts\python.exe create_show.py tap --midi
+.\venv\Scripts\python.exe create_show.py overdub shows/file.show.yaml --midi
+```
+
 ### Other Tools
 
 ```bash
 .\venv\Scripts\python.exe audio.py           # test audio capture + FFT
 .\venv\Scripts\python.exe song_detector.py   # test YTMD song detection
 .\venv\Scripts\python.exe streaming.py       # test DTLS light streaming
+.\venv\Scripts\python.exe midi_input.py      # debug MIDI input messages
 ```
 
 ## Show File Format
@@ -171,19 +227,22 @@ cues:
 
 ```
 WASAPI Loopback ──▶ FFT (5 bands) ──▶ ┐
-                                        ├──▶ Visualizer ──▶ DTLS Stream ──▶ Hue Bridge
-YTMD Polling (100ms) ──▶ Song Detect ──▶ ┘        │                         (25fps UDP)
-                              │                     │
-                              ▼                     ▼
-                    ShowLibrary.find()        ShowEngine /
-                    SongMapLibrary.find()     ChoreographyEngine /
-                                             FFT fallback
+                                        │
+YTMD Polling (100ms) ──▶ Song Detect ──▶ ├──▶ Visualizer ──▶ DTLS Stream ──▶ Hue Bridge
+                              │          │        │                         (25fps UDP)
+Exquis MIDI ──▶ LivePerformance ───────▶ ┘        │
+                                                   ▼
+                                            Priority chain:
+                                            MIDI live > Show > Map > FFT
 ```
 
 - **streaming.py** — DTLS-PSK over UDP using pyOpenSSL + cryptography cffi bindings. All 5 lights packed into a single HueStream binary packet per frame.
 - **show_engine.py** — Timecoded cue playback with persistent effect objects (strobe, fade, beat_pulse). Supports seek via state rebuild.
 - **song_detector.py** — Polls YTMD at 100ms, interpolates position between polls using `perf_counter()` for sub-frame accuracy. Detects seeks when `|actual - expected| > 1.5s`.
 - **audio.py** — Per-band auto-gain with independent rolling max per frequency band. Compensates for natural high-frequency rolloff with band-specific gain multipliers.
+- **midi_input.py** — MIDI input via pygame.midi (Windows MMSystem). Auto-detects Exquis, parses Note On/Off, aftertouch, pitch bend, CC, routes to callbacks.
+- **midi_light_map.py** — Maps 61-key hex grid into 5 spatial zones. Converts velocity→brightness, pressure→saturation, pitch→hue shift.
+- **live_performance.py** — Wires MIDI to lights with live/hybrid modes. Handles encoder knobs and action buttons (blackout, strobe, beat pulse, freeze).
 
 ## Config Reference
 

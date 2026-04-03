@@ -270,7 +270,8 @@ class TapSession:
 
 
 def run_tap_session(artist, title, output_path, bpm=None, first_beat=0.0,
-                    existing_cues=None, config_path="config.yaml"):
+                    existing_cues=None, config_path="config.yaml",
+                    use_midi=False):
     """Run interactive tap-to-cue session synced with YTMD."""
     from song_detector import SongDetector
     from bridge import load_config
@@ -326,6 +327,23 @@ def run_tap_session(artist, title, output_path, bpm=None, first_beat=0.0,
     print("  S = strobe (2s)       F = fade (1.5s)   P = pulse (center)")
     print("  T = beat_pulse (30s)  1-5 = snap light  DEL = undo last")
     print("  Q = save & quit       C = cycle color")
+
+    # MIDI setup
+    midi = None
+    if use_midi:
+        try:
+            from midi_input import MidiInput
+            midi = MidiInput()
+            if midi.start():
+                print("\n  MIDI ENABLED — Exquis buttons also place cues:")
+                print("  blackout=B  strobe=S  beat_pulse=T  record=D  undo=DEL")
+            else:
+                print("  MIDI: no device found, keyboard only")
+                midi = None
+        except Exception as e:
+            print(f"  MIDI init failed: {e}, keyboard only")
+            midi = None
+
     print()
     print("  Listening... tap keys in time with the music!")
     print()
@@ -339,9 +357,41 @@ def run_tap_session(artist, title, output_path, bpm=None, first_beat=0.0,
     cue_count_start = len(session.cues)
     log_lines = []
 
+    # Map Exquis button names → keyboard keys for handle_key()
+    BUTTON_TO_KEY = {
+        "blackout": "b",
+        "strobe": "s",
+        "beat_pulse": "t",
+        "record": "d",    # drop combo
+        "undo": "\x08",   # backspace = undo
+        "freeze": " ",    # space = snap
+        "save_quit": "q",
+    }
+
+    # Shared state for MIDI button presses (thread-safe via simple queue)
+    midi_queue = []
+
+    if midi:
+        def _on_midi_button(name, pressed):
+            if pressed and name in BUTTON_TO_KEY:
+                midi_queue.append(BUTTON_TO_KEY[name])
+
+        def _on_midi_note(note, velocity, channel):
+            # Any note-on on the hex grid → snap (like SPACE)
+            midi_queue.append(' ')
+
+        midi.on_button = _on_midi_button
+        midi.on_note_on = _on_midi_note
+
     try:
         while True:
+            # Check keyboard
             key = get_key()
+
+            # Check MIDI queue
+            if key is None and midi_queue:
+                key = midi_queue.pop(0)
+
             if key is None:
                 time.sleep(0.005)  # 5ms poll — low latency
                 continue
@@ -367,6 +417,8 @@ def run_tap_session(artist, title, output_path, bpm=None, first_beat=0.0,
     except KeyboardInterrupt:
         pass
 
+    if midi:
+        midi.stop()
     detector.stop()
 
     new_cues = len(session.cues) - cue_count_start
@@ -392,7 +444,7 @@ def run_tap_session(artist, title, output_path, bpm=None, first_beat=0.0,
         print(line)
 
 
-def run_overdub(show_path, config_path="config.yaml"):
+def run_overdub(show_path, config_path="config.yaml", use_midi=False):
     """Load an existing show file and add cues on top (overdub mode)."""
     if not os.path.exists(show_path):
         print(f"ERROR: Show file not found: {show_path}")
@@ -436,6 +488,7 @@ def run_overdub(show_path, config_path="config.yaml"):
         artist=artist, title=title, output_path=output_path,
         bpm=bpm, first_beat=first_beat,
         existing_cues=existing_cues, config_path=config_path,
+        use_midi=use_midi,
     )
 
 
@@ -456,11 +509,15 @@ def main():
                        help="Time of first downbeat in seconds")
     tap_p.add_argument("--output", "-o", default=None,
                        help="Output .show.yaml path (default: shows/<artist>--<title>.show.yaml)")
+    tap_p.add_argument("--midi", action="store_true",
+                       help="Enable Exquis MIDI controller for cue input")
     tap_p.add_argument("--config", default="config.yaml", help="Config file path")
 
     # overdub subcommand
     over_p = sub.add_parser("overdub", help="Add cues to an existing show file")
     over_p.add_argument("show_file", help="Path to existing .show.yaml file")
+    over_p.add_argument("--midi", action="store_true",
+                        help="Enable Exquis MIDI controller for cue input")
     over_p.add_argument("--config", default="config.yaml", help="Config file path")
 
     args = parser.parse_args()
@@ -479,11 +536,12 @@ def main():
         run_tap_session(
             artist=artist, title=title, output_path=output_path,
             bpm=args.bpm, first_beat=args.first_beat,
-            config_path=args.config,
+            config_path=args.config, use_midi=args.midi,
         )
 
     elif args.command == "overdub":
-        run_overdub(args.show_file, config_path=args.config)
+        run_overdub(args.show_file, config_path=args.config,
+                    use_midi=args.midi)
 
     else:
         parser.print_help()

@@ -4,3 +4,5 @@ numpy
 requests
 pyyaml
 rich
+pygame
+mido

@@ -37,3 +37,38 @@ max_brightness: 250   # 0-254
 
 show:
   latency_offset: -0.150  # seconds (negative = fire cues early, tune by ear)
+
+# MIDI controller (optional — Exquis or any MIDI controller)
+# Enable with --midi flag or set enabled: true here
+midi:
+  enabled: false          # set true or use --midi flag
+  mode: "live"            # "live" = MIDI owns lights, "hybrid" = MIDI + FFT, "off"
+  device: null            # null = auto-detect Exquis, or MIDI device ID number
+  palette: "rainbow"      # palette for note-to-hue mapping
+
+  # Encoder CC numbers (Exquis knobs)
+  encoders:
+    palette: 16
+    brightness: 17
+    smoothing: 18
+    bpm: 19
+
+  # Button note numbers (channel 1, low octave)
+  buttons:
+    blackout: 0
+    strobe: 1
+    beat_pulse: 2
+    freeze: 3
+    chase: 4
+    rainbow: 5
+    fft_blend: 6
+    record: 7
+    undo: 8
+    save_quit: 9
+
+  # Expression sensitivity
+  expression:
+    velocity_curve: "linear"     # linear, logarithmic, exponential
+    pressure_response: 0.8       # 0.0-1.0, how much aftertouch affects saturation
+    pitch_bend_range: 5000       # hue units shifted at full pitch bend
+    release_fade_max: 2.0        # max fade-out seconds (soft release)
