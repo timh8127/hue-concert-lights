@@ -1,12 +1,26 @@
 """Live performance mode — play lights in real-time with the Exquis MIDI controller.
 
-Supports three sub-modes:
-  "live"   — MIDI controls all lights, FFT is ignored
-  "hybrid" — MIDI overrides specific lights, FFT fills the rest
-  "off"    — MIDI disabled (default visualizer behavior)
+The Exquis is a pure MPE hex grid controller with 4 rotary encoders.
+No dedicated buttons — all light control comes from playing notes on
+the grid plus the encoders.
 
-Also handles encoder (palette/brightness/smoothing/BPM) and button
-(blackout/strobe/beat_pulse/freeze) actions.
+Hex grid (notes ~34-55, MPE channels 1-10):
+  - Press a key → light up the corresponding zone
+  - Velocity → brightness
+  - Aftertouch (pressure) → saturation (light press = white, deep = vivid)
+  - Pitch bend (X-axis slide) → hue shift
+  - CC74 (Y-axis slide) → reserved for future use
+
+4 Encoders (CC 41-44, channel 0):
+  - Encoder 1 (CC41): Palette selection
+  - Encoder 2 (CC42): Master brightness
+  - Encoder 3 (CC43): Effect toggle (low=off, mid=strobe, high=beat_pulse)
+  - Encoder 4 (CC44): BPM (for beat_pulse)
+
+Modes:
+  "live"   — MIDI controls all lights, FFT is ignored
+  "hybrid" — MIDI overrides active lights, FFT fills the rest
+  "off"    — MIDI disabled
 """
 
 import time
@@ -16,32 +30,17 @@ from midi_light_map import MidiLightMap
 
 
 class LivePerformance:
-    """Engine for live MIDI-controlled light performance.
-
-    Wires MidiInput callbacks to MidiLightMap, manages global effects
-    (strobe, beat pulse) triggered by action buttons, and provides
-    per-frame color output in RGB format for the DTLS streamer.
-    """
+    """Engine for live MIDI-controlled light performance."""
 
     def __init__(self, light_ids, midi_config=None):
-        """
-        Args:
-            light_ids: list of 5 int light IDs [far-left .. far-right]
-            midi_config: dict from config.yaml "midi" section
-        """
         cfg = midi_config or {}
         self.light_ids = list(light_ids)
-        self.mode = cfg.get("mode", "live")  # "live", "hybrid", "off"
+        self.mode = cfg.get("mode", "live")
 
         # MIDI input
         device_id = cfg.get("device")
         encoder_ccs = cfg.get("encoders")
-        button_notes = cfg.get("buttons")
-        self.midi = MidiInput(
-            device_id=device_id,
-            encoder_ccs=encoder_ccs,
-            button_notes=button_notes,
-        )
+        self.midi = MidiInput(device_id=device_id, encoder_ccs=encoder_ccs)
 
         # Light mapping
         zones = cfg.get("zones")
@@ -59,15 +58,13 @@ class LivePerformance:
         )
 
         # Global state
-        self.master_brightness = 1.0   # 0.0 - 1.0 multiplier
-        self.frozen = False
+        self.master_brightness = 1.0
         self.bpm = 120
         self.first_beat = 0.0
 
         # Active global effects
         self.active_effects = []
-        self._strobe_active = False
-        self._beat_pulse_active = False
+        self._effect_mode = "off"  # "off", "strobe", "beat_pulse"
 
         # Wire callbacks
         self.midi.on_note_on = self._on_note_on
@@ -77,37 +74,25 @@ class LivePerformance:
         self.midi.on_pitchwheel = self._on_pitchwheel
         self.midi.on_control_change = self._on_cc
         self.midi.on_encoder = self._on_encoder
-        self.midi.on_button = self._on_button
 
     def start(self):
-        """Start MIDI input. Returns True if device opened successfully."""
         return self.midi.start()
 
     def stop(self):
-        """Stop MIDI input."""
         self.midi.stop()
 
     # ── MIDI Callbacks ──
 
     def _on_note_on(self, note, velocity, channel):
-        if self.frozen:
-            return
         self.light_map.handle_note_on(note, velocity, channel)
 
     def _on_note_off(self, note, velocity, channel):
-        if self.frozen:
-            return
         self.light_map.handle_note_off(note, velocity, channel)
 
     def _on_aftertouch(self, pressure, channel):
-        if self.frozen:
-            return
         self.light_map.handle_aftertouch(pressure, channel)
 
     def _on_polytouch(self, note, pressure, channel):
-        if self.frozen:
-            return
-        # Treat poly aftertouch like channel aftertouch for the note's zone
         lights, zone_idx = self.light_map.get_zone(note)
         if lights:
             sat = self.light_map.pressure_to_saturation(pressure)
@@ -117,118 +102,53 @@ class LivePerformance:
                     state["sat"] = sat
 
     def _on_pitchwheel(self, pitch, channel):
-        if self.frozen:
-            return
         self.light_map.handle_pitchwheel(pitch, channel)
 
     def _on_cc(self, control, value, channel):
-        # CC74 = Y-axis tilt → effect intensity (future use)
-        if control == 74:
-            pass  # TODO: modulate effect intensity
+        pass  # CC74 on MPE channels — reserved for future Y-axis effects
 
     def _on_encoder(self, name, value):
         if name == "palette":
             palettes = ["rainbow", "warm", "cool", "neon", "monochrome"]
             idx = int(value / 127 * (len(palettes) - 1))
             self.light_map.set_palette(palettes[idx])
-            print(f"[midi] Palette: {palettes[idx]}")
 
         elif name == "brightness":
-            self.master_brightness = value / 127.0
-            print(f"[midi] Master brightness: {self.master_brightness:.0%}")
+            self.master_brightness = max(0.05, value / 127.0)
 
-        elif name == "smoothing":
-            # Will be passed to audio capture if in hybrid mode
-            pass
+        elif name == "effect":
+            # Low third = off, middle third = strobe, high third = beat_pulse
+            old_mode = self._effect_mode
+            if value < 43:
+                self._effect_mode = "off"
+            elif value < 85:
+                self._effect_mode = "strobe"
+            else:
+                self._effect_mode = "beat_pulse"
+
+            if self._effect_mode != old_mode:
+                self.active_effects.clear()
+                now = time.perf_counter()
+                if self._effect_mode == "strobe":
+                    self.active_effects.append(
+                        StrobeEffect(self.light_ids, (0, 0, 254), 12, now, 999999)
+                    )
+                elif self._effect_mode == "beat_pulse":
+                    base = self.light_map.get_colors_hsb()
+                    self.active_effects.append(
+                        BeatPulseEffect(
+                            self.light_ids, base, 0.5,
+                            self.bpm, self.first_beat, now, now + 999999
+                        )
+                    )
 
         elif name == "bpm":
-            # Map 0-127 → 60-200 BPM
             self.bpm = int(60 + (value / 127) * 140)
-            print(f"[midi] BPM: {self.bpm}")
-
-    def _on_button(self, name, pressed):
-        if not pressed:
-            return  # Only act on press, not release
-
-        if name == "blackout":
-            self.light_map.all_off()
-            self.active_effects.clear()
-            self._strobe_active = False
-            self._beat_pulse_active = False
-            print("[midi] BLACKOUT")
-
-        elif name == "strobe":
-            self._strobe_active = not self._strobe_active
-            if self._strobe_active:
-                # Start strobe on all lights
-                colors = self.light_map.get_colors_hsb()
-                # Use current color of first active light, or white
-                color = (0, 0, 254)
-                for lid in self.light_ids:
-                    h, s, b = colors[lid]
-                    if b > 0:
-                        color = (h, s, min(b, 254))
-                        break
-                now = time.perf_counter()
-                self.active_effects.append(
-                    StrobeEffect(self.light_ids, color, 12, now, 999999)
-                )
-                print("[midi] STROBE ON")
-            else:
-                self.active_effects = [
-                    e for e in self.active_effects
-                    if not isinstance(e, StrobeEffect)
-                ]
-                print("[midi] STROBE OFF")
-
-        elif name == "beat_pulse":
-            self._beat_pulse_active = not self._beat_pulse_active
-            if self._beat_pulse_active:
-                now = time.perf_counter()
-                base_colors = self.light_map.get_colors_hsb()
-                self.active_effects.append(
-                    BeatPulseEffect(
-                        self.light_ids, base_colors, 0.5,
-                        self.bpm, self.first_beat, now, now + 999999
-                    )
-                )
-                print("[midi] BEAT PULSE ON")
-            else:
-                self.active_effects = [
-                    e for e in self.active_effects
-                    if not isinstance(e, BeatPulseEffect)
-                ]
-                print("[midi] BEAT PULSE OFF")
-
-        elif name == "freeze":
-            self.frozen = not self.frozen
-            print(f"[midi] FREEZE {'ON' if self.frozen else 'OFF'}")
-
-        elif name == "rainbow":
-            # Trigger a rainbow sweep: snap each light to a spaced hue
-            hue_step = 65535 // max(len(self.light_ids), 1)
-            for i, lid in enumerate(self.light_ids):
-                state = self.light_map.light_state.get(lid)
-                if state:
-                    state["hue"] = (i * hue_step) % 65536
-                    state["sat"] = 254
-                    state["bri"] = 200
-                    state["active"] = True
-                    state["fade_start"] = None
-            print("[midi] RAINBOW SWEEP")
 
     # ── Per-Frame Output ──
 
     def get_colors_rgb(self, fft_colors=None):
-        """Get current light colors as RGB for streaming.
-
-        Args:
-            fft_colors: optional {light_id: (R,G,B)} from FFT mode.
-                        Used in hybrid mode as fallback for inactive lights.
-
-        Returns:
-            {light_id: (R, G, B)} with 0-65535 values
-        """
+        """Get current light colors as RGB for streaming."""
         if self.mode == "off":
             return fft_colors or {}
 
@@ -257,7 +177,6 @@ class LivePerformance:
         # Hybrid mode: MIDI overrides active lights, FFT fills the rest
         if self.mode == "hybrid" and fft_colors:
             active = self.light_map.get_active_lights()
-            # Also count lights with active effects
             for effect in self.active_effects:
                 if hasattr(effect, "light_ids"):
                     active.update(effect.light_ids)
@@ -270,7 +189,6 @@ class LivePerformance:
                     output[lid] = fft_colors.get(lid, (0, 0, 0))
             return output
 
-        # Live mode: MIDI only
         return midi_rgb
 
     @property

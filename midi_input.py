@@ -1,7 +1,13 @@
 """MIDI input handler — Exquis MPE controller detection and message parsing.
 
 Uses pygame.midi as the backend (Windows MMSystem, no C compiler needed).
-Supports Note On/Off, Aftertouch, Pitch Bend, CC, and Exquis encoders/buttons.
+
+The Exquis sends:
+  - Hex grid: Note On/Off on MPE channels 1-10 (rotating), notes ~34-55
+    Each note includes: velocity, channel aftertouch (pressure),
+    pitch bend (X-axis slide), CC74 (Y-axis slide)
+  - 4 rotary encoders: CC 41-44 on channel 0
+  - No dedicated buttons — all input is from the hex grid or encoders
 """
 
 import threading
@@ -13,26 +19,12 @@ os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame.midi
 
 
-# Default Exquis encoder CC numbers (adjust in config if different)
+# Exquis encoder CC numbers on channel 0
 DEFAULT_ENCODER_CCS = {
-    "palette": 16,
-    "brightness": 17,
-    "smoothing": 18,
-    "bpm": 19,
-}
-
-# Default Exquis button note numbers (channel 1, low octave)
-DEFAULT_BUTTON_NOTES = {
-    "blackout": 0,
-    "strobe": 1,
-    "beat_pulse": 2,
-    "freeze": 3,
-    "chase": 4,
-    "rainbow": 5,
-    "fft_blend": 6,
-    "record": 7,
-    "undo": 8,
-    "save_quit": 9,
+    "palette": 41,      # leftmost encoder
+    "brightness": 42,   # second encoder
+    "effect": 43,       # third encoder
+    "bpm": 44,          # rightmost encoder
 }
 
 
@@ -54,34 +46,6 @@ def list_midi_devices():
     return inputs
 
 
-def find_exquis():
-    """Auto-detect the Exquis MIDI input device. Returns device ID or None."""
-    pygame.midi.init()
-    count = pygame.midi.get_count()
-    for i in range(count):
-        interf, name, is_input, is_output, opened = pygame.midi.get_device_info(i)
-        if is_input:
-            name_str = name.decode("utf-8", errors="replace").lower()
-            if "exquis" in name_str:
-                pygame.midi.quit()
-                return i
-    pygame.midi.quit()
-    return None
-
-
-def find_first_midi_input():
-    """Find the first available MIDI input device. Returns device ID or None."""
-    pygame.midi.init()
-    count = pygame.midi.get_count()
-    for i in range(count):
-        interf, name, is_input, is_output, opened = pygame.midi.get_device_info(i)
-        if is_input:
-            pygame.midi.quit()
-            return i
-    pygame.midi.quit()
-    return None
-
-
 class MidiMessage:
     """Parsed MIDI message with type-specific fields."""
 
@@ -99,17 +63,7 @@ class MidiMessage:
 
 
 def parse_midi_event(status, data1, data2, timestamp):
-    """Parse raw MIDI bytes into a MidiMessage.
-
-    Args:
-        status: status byte (includes message type + channel)
-        data1: first data byte
-        data2: second data byte
-        timestamp: pygame timestamp in ms
-
-    Returns:
-        MidiMessage or None if unrecognized
-    """
+    """Parse raw MIDI bytes into a MidiMessage."""
     msg_type = status & 0xF0
     channel = status & 0x0F
 
@@ -129,8 +83,7 @@ def parse_midi_event(status, data1, data2, timestamp):
         return MidiMessage(type="control_change", channel=channel,
                            control=data1, value=data2, timestamp=timestamp)
     elif msg_type == 0xE0:
-        # Pitch bend: 14-bit value, center = 8192
-        pitch = (data2 << 7) | data1 - 8192
+        pitch = ((data2 << 7) | data1) - 8192
         return MidiMessage(type="pitchwheel", channel=channel,
                            pitch=pitch, timestamp=timestamp)
 
@@ -140,6 +93,10 @@ def parse_midi_event(status, data1, data2, timestamp):
 class MidiInput:
     """Threaded MIDI input reader for the Exquis controller.
 
+    The Exquis is a pure MPE controller with no dedicated buttons.
+    All musical input comes from the hex grid (notes on channels 1-10).
+    Four rotary encoders send CC 41-44 on channel 0.
+
     Callbacks:
         on_note_on(note, velocity, channel)
         on_note_off(note, velocity, channel)
@@ -147,24 +104,13 @@ class MidiInput:
         on_polytouch(note, pressure, channel)
         on_pitchwheel(pitch, channel)      # pitch: -8192 to +8191
         on_control_change(control, value, channel)
-        on_encoder(name, value)            # name: palette/brightness/smoothing/bpm
-        on_button(name, pressed)           # name: blackout/strobe/etc, pressed: bool
+        on_encoder(name, value)            # name: palette/brightness/effect/bpm
     """
 
-    def __init__(self, device_id=None, encoder_ccs=None, button_notes=None):
-        """
-        Args:
-            device_id: pygame MIDI device ID, or None for auto-detect
-            encoder_ccs: dict mapping encoder names to CC numbers
-            button_notes: dict mapping button names to note numbers
-        """
+    def __init__(self, device_id=None, encoder_ccs=None):
         self.device_id = device_id
         self.encoder_ccs = encoder_ccs or dict(DEFAULT_ENCODER_CCS)
-        self.button_notes = button_notes or dict(DEFAULT_BUTTON_NOTES)
-
-        # Reverse lookups
         self._cc_to_encoder = {v: k for k, v in self.encoder_ccs.items()}
-        self._note_to_button = {v: k for k, v in self.button_notes.items()}
 
         # Callbacks
         self.on_note_on = None
@@ -174,7 +120,6 @@ class MidiInput:
         self.on_pitchwheel = None
         self.on_control_change = None
         self.on_encoder = None
-        self.on_button = None
 
         self._running = False
         self._thread = None
@@ -184,16 +129,14 @@ class MidiInput:
         """Open MIDI device and start reading in background thread."""
         pygame.midi.init()
 
-        # Auto-detect if no device specified (search while init is active)
+        # Auto-detect if no device specified
         if self.device_id is None:
             count = pygame.midi.get_count()
-            # First pass: look for Exquis
             for i in range(count):
                 interf, name, is_input, is_output, opened = pygame.midi.get_device_info(i)
                 if is_input and b"exquis" in name.lower():
                     self.device_id = i
                     break
-            # Second pass: any MIDI input
             if self.device_id is None:
                 for i in range(count):
                     interf, name, is_input, is_output, opened = pygame.midi.get_device_info(i)
@@ -239,7 +182,7 @@ class MidiInput:
         """Background thread: poll MIDI input at ~1ms resolution."""
         while self._running:
             if self._midi_input and self._midi_input.poll():
-                events = self._midi_input.read(64)  # read up to 64 events
+                events = self._midi_input.read(64)
                 for event in events:
                     data, timestamp = event
                     status, d1, d2, d3 = data
@@ -247,27 +190,15 @@ class MidiInput:
                     if msg:
                         self._dispatch(msg)
             else:
-                time.sleep(0.001)  # 1ms polling
+                time.sleep(0.001)
 
     def _dispatch(self, msg):
         """Route a parsed MIDI message to the appropriate callback."""
         if msg.type == "note_on":
-            # Check if it's a button
-            if msg.note in self._note_to_button and msg.channel == 0:
-                btn_name = self._note_to_button[msg.note]
-                if self.on_button:
-                    self.on_button(btn_name, True)
-                return
             if self.on_note_on:
                 self.on_note_on(msg.note, msg.velocity, msg.channel)
 
         elif msg.type == "note_off":
-            # Check if it's a button release
-            if msg.note in self._note_to_button and msg.channel == 0:
-                btn_name = self._note_to_button[msg.note]
-                if self.on_button:
-                    self.on_button(btn_name, False)
-                return
             if self.on_note_off:
                 self.on_note_off(msg.note, msg.velocity, msg.channel)
 
@@ -284,8 +215,8 @@ class MidiInput:
                 self.on_pitchwheel(msg.pitch, msg.channel)
 
         elif msg.type == "control_change":
-            # Check if it's an encoder
-            if msg.control in self._cc_to_encoder:
+            # Encoders are CC 41-44 on channel 0
+            if msg.channel == 0 and msg.control in self._cc_to_encoder:
                 enc_name = self._cc_to_encoder[msg.control]
                 if self.on_encoder:
                     self.on_encoder(enc_name, msg.value)
@@ -305,7 +236,6 @@ if __name__ == "__main__":
 
     midi = MidiInput()
 
-    # Print everything
     midi.on_note_on = lambda n, v, ch: print(
         f"  NOTE ON   ch={ch:2d}  note={n:3d}  vel={v:3d}")
     midi.on_note_off = lambda n, v, ch: print(
@@ -320,8 +250,6 @@ if __name__ == "__main__":
         f"  CC        ch={ch:2d}  cc={c:3d}  value={v:3d}")
     midi.on_encoder = lambda name, v: print(
         f"  ENCODER   {name}={v}")
-    midi.on_button = lambda name, pressed: print(
-        f"  BUTTON    {name} {'PRESSED' if pressed else 'RELEASED'}")
 
     if not midi.start():
         print("Failed to start MIDI input.")

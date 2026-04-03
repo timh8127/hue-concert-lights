@@ -357,30 +357,14 @@ def run_tap_session(artist, title, output_path, bpm=None, first_beat=0.0,
     cue_count_start = len(session.cues)
     log_lines = []
 
-    # Map Exquis button names → keyboard keys for handle_key()
-    BUTTON_TO_KEY = {
-        "blackout": "b",
-        "strobe": "s",
-        "beat_pulse": "t",
-        "record": "d",    # drop combo
-        "undo": "\x08",   # backspace = undo
-        "freeze": " ",    # space = snap
-        "save_quit": "q",
-    }
-
-    # Shared state for MIDI button presses (thread-safe via simple queue)
+    # Shared state for MIDI events (thread-safe via simple queue)
     midi_queue = []
 
     if midi:
-        def _on_midi_button(name, pressed):
-            if pressed and name in BUTTON_TO_KEY:
-                midi_queue.append(BUTTON_TO_KEY[name])
-
         def _on_midi_note(note, velocity, channel):
             # Any note-on on the hex grid → snap (like SPACE)
             midi_queue.append(' ')
 
-        midi.on_button = _on_midi_button
         midi.on_note_on = _on_midi_note
 
     try:

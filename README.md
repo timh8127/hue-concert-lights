@@ -115,7 +115,7 @@ Play a song in YTMD and tap keyboard keys to place light cues at exact timestamp
 
 ### MIDI Live Performance (Exquis Controller)
 
-Play your Hue lights like an instrument with an Exquis MIDI controller (or any MIDI input). The 61-key hex grid is split into 5 zones matching the room layout.
+Play your Hue lights like an instrument with an Exquis MPE hex grid controller. The grid is split into 5 zones matching the room's light layout — press keys to light up zones, use pressure and slide to modulate color.
 
 ```bash
 # Live mode — MIDI takes full control of lights
@@ -131,37 +131,37 @@ Play your Hue lights like an instrument with an Exquis MIDI controller (or any M
 .\venv\Scripts\python.exe midi_input.py
 ```
 
-**MIDI expression mapping:**
+**Hex grid expression (per-note MPE):**
 
-| Input | Controls |
-|-------|----------|
-| Note position in zone | Hue (color) — low notes = warm, high = cool |
-| Velocity | Brightness — soft = dim, hard = full |
-| Aftertouch (pressure) | Saturation — light press = white, deep = vivid |
-| Pitch bend | Hue shift — slide through colors |
-| Release velocity | Fade-out speed — soft release = slow fade |
+| Input | Controls | Range |
+|-------|----------|-------|
+| Which key you press | Which light zone activates | 5 zones, left→right |
+| Note position in zone | Hue (color) | Low notes = warm, high = cool |
+| Velocity (how hard) | Brightness | Soft = dim, hard = full |
+| Aftertouch (pressure) | Saturation | Light press = white, deep = vivid |
+| Pitch bend (X-axis slide) | Hue shift | Slide through colors |
+| Release velocity | Fade-out speed | Soft release = slow fade |
 
-**Exquis buttons:**
+**4 Rotary encoders (CC 41-44, channel 0):**
 
-| Button | Action |
-|--------|--------|
-| Blackout | All lights off, clears effects |
-| Strobe | Toggle strobe on/off (12Hz) |
-| Beat Pulse | Toggle BPM-synced brightness pulse |
-| Freeze | Hold current state (ignore new input) |
-| Rainbow | Snap each light to a different hue |
+| Encoder | CC | Function |
+|---------|----|----------|
+| Leftmost | CC 41 | Palette (rainbow, warm, cool, neon, mono) |
+| Second | CC 42 | Master brightness (0-100%) |
+| Third | CC 43 | Effect mode (low=off, mid=strobe, high=beat_pulse) |
+| Rightmost | CC 44 | BPM for beat_pulse (60-200) |
 
 **Zone layout (note ranges):**
 
 ```
  Zone 1      Zone 2      Zone 3      Zone 4      Zone 5
-C2-B2       C3-B3       C4-B4       C5-B5       C6-C7
-far left    left        center      right       far right
+ ~34-39      ~40-45      ~46-51      ~52-57      ~58-63
+ far left    left        center      right       far right
 ```
 
-Notes in C1-B1 trigger all 5 lights simultaneously.
+Notes below Zone 1 trigger all 5 lights simultaneously.
 
-Tap-to-cue also supports MIDI — add `--midi` to use Exquis buttons alongside keyboard:
+Tap-to-cue also supports MIDI — add `--midi` to use the hex grid as a tap surface (any key press = snap cue):
 
 ```bash
 .\venv\Scripts\python.exe create_show.py tap --midi

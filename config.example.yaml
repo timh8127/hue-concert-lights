@@ -46,25 +46,12 @@ midi:
   device: null            # null = auto-detect Exquis, or MIDI device ID number
   palette: "rainbow"      # palette for note-to-hue mapping
 
-  # Encoder CC numbers (Exquis knobs)
+  # Encoder CC numbers (Exquis rotary knobs, channel 0)
   encoders:
-    palette: 16
-    brightness: 17
-    smoothing: 18
-    bpm: 19
-
-  # Button note numbers (channel 1, low octave)
-  buttons:
-    blackout: 0
-    strobe: 1
-    beat_pulse: 2
-    freeze: 3
-    chase: 4
-    rainbow: 5
-    fft_blend: 6
-    record: 7
-    undo: 8
-    save_quit: 9
+    palette: 41       # leftmost — cycle color palettes
+    brightness: 42    # second — master brightness
+    effect: 43        # third — effect mode (low=off, mid=strobe, high=beat_pulse)
+    bpm: 44           # rightmost — BPM for beat_pulse (60-200)
 
   # Expression sensitivity
   expression:
