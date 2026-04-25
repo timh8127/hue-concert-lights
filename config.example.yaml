@@ -38,6 +38,12 @@ max_brightness: 250   # 0-254
 show:
   latency_offset: -0.150  # seconds (negative = fire cues early, tune by ear)
 
+# Hotkey live performance mode (hotkey_live.py)
+hotkey_live:
+  flash_sustain_ms: 150   # ms to hold full brightness after key-down (1-5 keys)
+  flash_fade_ms: 200      # ms for brightness to fade to zero after sustain
+  palette: "rainbow"      # starting palette (rainbow, warm, cool, neon, white)
+
 # MIDI controller (optional — Exquis or any MIDI controller)
 # Enable with --midi flag or set enabled: true here
 midi:
