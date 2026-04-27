@@ -35,6 +35,8 @@ update_rate: 25       # frames per second sent to bridge
 min_brightness: 20    # 0-254
 max_brightness: 250   # 0-254
 
+debug_logging: false  # true = write per-frame log to logs/visualizer.log (also --debug flag)
+
 show:
   latency_offset: -0.150  # seconds (negative = fire cues early, tune by ear)
 

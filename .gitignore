@@ -9,6 +9,9 @@ __pycache__/
 # Config with secrets (bridge credentials, YTMD token)
 config.yaml
 
+# Debug logs
+logs/
+
 # IDE
 .vscode/
 .idea/

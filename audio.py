@@ -72,6 +72,10 @@ class AudioCapture:
             mask = (freqs >= lo) & (freqs < hi)
             self.band_indices[band] = mask
 
+        # Exposed for external consumers (e.g. debug logger)
+        self.last_rms = 0.0          # RMS of raw audio buffer, updated each get_band_energies()
+        self.last_raw_energies = {}  # Pre-smoothing energies (post auto-gain), same keys as BANDS
+
         self._recorder = None
         self._capture_thread = None
         self._running = False
@@ -146,6 +150,9 @@ class AudioCapture:
         with self._lock:
             buf = self.buffer.copy()
 
+        # RMS of raw buffer (signal presence indicator for diagnostics)
+        self.last_rms = float(np.sqrt(np.mean(buf ** 2)))
+
         # Apply Hanning window and compute FFT
         windowed = buf * np.hanning(self.fft_size)
         spectrum = np.abs(np.fft.rfft(windowed))
@@ -169,6 +176,9 @@ class AudioCapture:
                     self.max_energy[band] *= self.max_energy_decay  # slow decay
 
                 raw_energies[band] = raw_energies[band] / max(self.max_energy[band], 1e-10)
+
+        # Snapshot pre-smoothing values for diagnostics
+        self.last_raw_energies = dict(raw_energies)
 
         # Temporal smoothing (exponential moving average)
         alpha = 1.0 - self.smoothing

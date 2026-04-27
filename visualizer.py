@@ -11,6 +11,7 @@ from choreography import ChoreographyEngine, PALETTES
 from show_loader import ShowLibrary
 from show_engine import ShowEngine
 from live_performance import LivePerformance
+from debug_log import VisualLogger
 
 
 class HueVisualizer:
@@ -87,6 +88,9 @@ class HueVisualizer:
         if midi_cfg.get("enabled"):
             midi_cfg.setdefault("palette", self.palette_name)
             self.midi_perf = LivePerformance(self.light_ids, midi_cfg)
+
+        # Diagnostic logger (enabled via debug_logging: true in config or --debug flag)
+        self.logger = VisualLogger(config)
 
     def _on_song_change(self, artist, title, duration):
         """Called when YTMD reports a new track."""
@@ -254,8 +258,31 @@ class HueVisualizer:
                 sys.stdout.write("\r" + line + "  ")
                 sys.stdout.flush()
 
+                # ── Frame timing + diagnostics ─────────────────────────────────
                 elapsed_loop = time.perf_counter() - loop_start
-                sleep_time = interval - elapsed_loop
+                sleep_time   = interval - elapsed_loop
+                dropped      = sleep_time < -0.005   # >5 ms over budget
+
+                # Determine active mode string for log
+                if self.midi_perf and self.midi_perf.is_active:
+                    _log_mode = "MIDI"
+                elif self.show_engine and self.detector:
+                    _log_mode = "SHOW"
+                elif self.engine and self.detector:
+                    _log_mode = "MAP"
+                else:
+                    _log_mode = "FFT"
+
+                self.logger.log_frame(
+                    rms            = self.capture.last_rms,
+                    raw_bands      = self.capture.last_raw_energies,
+                    smoothed_bands = energies,
+                    light_colors   = light_colors,
+                    frame_ms       = elapsed_loop * 1000,
+                    dropped        = dropped,
+                    mode           = _log_mode,
+                )
+
                 if sleep_time > 0:
                     time.sleep(sleep_time)
 
@@ -268,6 +295,7 @@ class HueVisualizer:
                 self.detector.stop()
             if self.midi_perf:
                 self.midi_perf.stop()
+            self.logger.close()
 
 
 def main():
@@ -289,6 +317,8 @@ def main():
                         help="List available MIDI devices")
     parser.add_argument("--config", default="config.yaml",
                         help="Path to config file")
+    parser.add_argument("--debug", action="store_true",
+                        help="Enable per-frame diagnostic logging to logs/visualizer.log")
     args = parser.parse_args()
 
     if args.list_devices:
@@ -319,6 +349,9 @@ def main():
     if args.midi:
         config.setdefault("midi", {})["enabled"] = True
         config["midi"]["mode"] = args.midi
+
+    if args.debug:
+        config["debug_logging"] = True
 
     viz = HueVisualizer(config)
     viz.run()
