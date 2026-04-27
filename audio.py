@@ -14,6 +14,37 @@ BANDS = {
     "treble":   (6000, 20000),
 }
 
+# ── Window function ────────────────────────────────────────────────────────────
+
+def _blackman_harris(n):
+    """4-term Blackman-Harris window.
+
+    Provides ~92 dB sidelobe rejection vs Hanning's ~32 dB.  The much lower
+    sidelobes prevent strong bass/kick energy from bleeding into treble/high-mid
+    bins and false-triggering those bands.
+
+    Coefficients from Harris (1978), "On the Use of Windows for Harmonic
+    Analysis with the Discrete Fourier Transform", Proc. IEEE.
+    """
+    t  = 2 * np.pi * np.arange(n) / (n - 1)
+    return (0.35875
+            - 0.48829 * np.cos(t)
+            + 0.14128 * np.cos(2 * t)
+            - 0.01168 * np.cos(3 * t))
+
+# Per-band minimum normalization reference (absolute floor).
+# Prevents max_energy[band] from decaying to near-zero during long silence,
+# which would catastrophically amplify any residual leakage signal.
+# Upper bands need a higher floor because their natural signal level is lower
+# and the auto-gain would otherwise make tiny leakage look full-scale.
+_BAND_ENERGY_FLOORS = {
+    "bass":     0.0005,
+    "low_mid":  0.0008,
+    "mid":      0.0010,
+    "high_mid": 0.0020,   # ← key: was decaying to ~1e-5, leakage hit 100%
+    "treble":   0.0030,   # ← same
+}
+
 
 def list_audio_devices():
     """Print all available speakers (loopback sources)."""
@@ -72,38 +103,80 @@ class AudioCapture:
             mask = (freqs >= lo) & (freqs < hi)
             self.band_indices[band] = mask
 
+        # Precompute Blackman-Harris window (avoids reallocation every frame)
+        self._window = _blackman_harris(fft_size)
+
+        # Per-band normalization floor — see _BAND_ENERGY_FLOORS comment above
+        self._band_energy_floor = dict(_BAND_ENERGY_FLOORS)
+
         # Exposed for external consumers (e.g. debug logger)
         self.last_rms = 0.0          # RMS of raw audio buffer, updated each get_band_energies()
         self.last_raw_energies = {}  # Pre-smoothing energies (post auto-gain), same keys as BANDS
+
+        # WASAPI reconnect state
+        self.device_ok = True          # False while the capture device is missing / reconnecting
+        self.reconnect_count = 0       # total reconnects since start
 
         self._recorder = None
         self._capture_thread = None
         self._running = False
 
     def _capture_loop(self):
-        """Background thread that continuously reads audio into the buffer."""
+        """Background thread: capture audio, with robust WASAPI reconnect.
+
+        Device-loss strategy:
+          1. Zero the shared buffer immediately → visualizer sees silence, not
+             stale audio data.  Lights fade out gracefully.
+          2. Enter an inner retry loop with exponential backoff (0.5 → 1 → 2 → 4 → 8 s)
+             so we never rapid-spin on a dead device.
+          3. Only re-enter _capture_inner() after sc.get_microphone() succeeds,
+             which avoids tight-looping RuntimeErrors on the same dead handle.
+        """
         import time as _time
 
+        backoff = 0.5  # seconds; doubles after each failed reconnect, max 8 s
+
         while self._running:
+            self.device_ok = True
             try:
                 self._capture_inner()
+                # clean exit (self._running was cleared) — reset backoff
+                backoff = 0.5
+
             except RuntimeError as e:
-                # WASAPI device invalidated (0x88890007) — audio device
-                # switched (headphones, Bluetooth, display sleep, etc.)
-                print(f"\n[audio] Device lost ({e}), reconnecting...")
-                _time.sleep(1.0)
-                try:
-                    # Re-acquire loopback from current default speaker
-                    speaker = sc.default_speaker()
-                    self.loopback_mic = sc.get_microphone(
-                        speaker.id, include_loopback=True
-                    )
-                    print(f"[audio] Reconnected to: {speaker.name}")
-                except Exception as re_err:
-                    print(f"[audio] Reconnect failed: {re_err}, retrying...")
-                    _time.sleep(2.0)
+                # WASAPI 0x88890007 — device removed / switched
+                self.device_ok = False
+                self.reconnect_count += 1
+
+                # Zero the buffer so the visualizer reads silence, not frozen audio
+                with self._lock:
+                    self.buffer = np.zeros(self.fft_size, dtype=np.float32)
+
+                print(f"\n[audio] Device lost ({e})"
+                      f" — reconnect #{self.reconnect_count}, backoff {backoff:.1f}s")
+
+                # Inner retry loop: keep trying until we have a valid device handle,
+                # with exponential backoff.  Only exit when the handle is acquired
+                # (not just when _capture_inner starts — that's the outer loop's job).
+                while self._running:
+                    _time.sleep(backoff)
+                    try:
+                        speaker = sc.default_speaker()
+                        self.loopback_mic = sc.get_microphone(
+                            speaker.id, include_loopback=True
+                        )
+                        print(f"[audio] Device acquired: {speaker.name}"
+                              f" (after {self.reconnect_count} reconnect(s))")
+                        backoff = 0.5  # reset on success
+                        break         # exit inner loop → outer loop calls _capture_inner
+                    except Exception as re_err:
+                        backoff = min(backoff * 2, 8.0)
+                        print(f"[audio] Reconnect failed ({re_err})"
+                              f", retry in {backoff:.0f}s")
+
             except Exception as e:
-                print(f"\n[audio] Capture error: {e}, retrying...")
+                self.device_ok = False
+                print(f"\n[audio] Capture error: {e}, retrying in 0.5 s")
                 _time.sleep(0.5)
 
     def _capture_inner(self):
@@ -153,8 +226,10 @@ class AudioCapture:
         # RMS of raw buffer (signal presence indicator for diagnostics)
         self.last_rms = float(np.sqrt(np.mean(buf ** 2)))
 
-        # Apply Hanning window and compute FFT
-        windowed = buf * np.hanning(self.fft_size)
+        # Apply Blackman-Harris window and compute FFT.
+        # Blackman-Harris gives ~92 dB sidelobe rejection (vs Hanning's ~32 dB),
+        # which is the primary fix for kick energy bleeding into treble/high-mid.
+        windowed = buf * self._window
         spectrum = np.abs(np.fft.rfft(windowed))
 
         # Compute energy per band
@@ -167,15 +242,22 @@ class AudioCapture:
                 energy = 0.0
             raw_energies[band] = energy * self.gain * self.band_gain.get(band, 1.0)
 
-        # Per-band auto-gain: each band normalizes independently
+        # Per-band auto-gain: each band normalizes independently.
+        # The energy floor prevents max_energy from decaying to near-zero during
+        # silent passages, which would otherwise amplify any residual leakage to
+        # full scale once music resumes.  With Blackman-Harris the leakage is
+        # already ~60 dB lower, so this is mainly a safety net for edge cases
+        # (e.g. 60 s of silence) and a graceful warm-up period at startup.
         if self.auto_gain:
             for band in raw_energies:
                 if raw_energies[band] > self.max_energy[band]:
-                    self.max_energy[band] = raw_energies[band]  # instant attack
+                    self.max_energy[band] = raw_energies[band]        # instant attack
                 else:
-                    self.max_energy[band] *= self.max_energy_decay  # slow decay
+                    # Decay, but never below per-band floor
+                    decayed = self.max_energy[band] * self.max_energy_decay
+                    self.max_energy[band] = max(decayed, self._band_energy_floor[band])
 
-                raw_energies[band] = raw_energies[band] / max(self.max_energy[band], 1e-10)
+                raw_energies[band] = raw_energies[band] / self.max_energy[band]
 
         # Snapshot pre-smoothing values for diagnostics
         self.last_raw_energies = dict(raw_energies)
